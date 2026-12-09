@@ -190,6 +190,42 @@ tags:
 
 Body`);
 
+// With skipNoteProperties, only the leading frontmatter is dropped; the body keeps rules, code-block YAML and quotes.
+const exportedBody = [
+	"# Title",
+	"",
+	"> quoted: line",
+	"",
+	"```yaml",
+	"---",
+	"key: value",
+	"---",
+	"```",
+	"",
+	"---",
+	"",
+	"| A | B |",
+	"|---|---|",
+	"| 1 | 2 |",
+	"",
+	"> [!note]- Callout",
+	"> Inside"
+].join("\n");
+assert.equal(removeLarkBinding(`---\ntags:\n  - a\naliases: [x]\n---\n\n${exportedBody}`, true), exportedBody);
+assert.equal(removeLarkBinding(exportedBody, true), exportedBody, "notes without frontmatter are unchanged");
+assert.equal(removeLarkBinding(`---\r\ntags: a\r\n---\r\nBody\r\n`, true), "Body\r\n", "CRLF frontmatter");
+assert.equal(removeLarkBinding(`\uFEFF---\ntags: a\n---\nBody`, true), "Body", "BOM before frontmatter");
+assert.equal(removeLarkBinding("---\n---\nBody\n\n---\n\nTail", true), "Body\n\n---\n\nTail", "empty frontmatter");
+assert.equal(removeLarkBinding("---\ntags: a\n---", true), "", "properties-only note");
+assert.equal(removeLarkBinding("---\nNo closing line", true), "---\nNo closing line", "an unclosed leading rule is body");
+assert.equal(removeLarkBinding("----\na: 1\n---\nBody", true), "----\na: 1\n---\nBody", "a longer rule is not frontmatter");
+assert.equal(removeLarkBinding("Text\n---\na: 1\n---\n", true), "Text\n---\na: 1\n---\n", "frontmatter must start the file");
+assert.equal(removeLarkBinding("---\ntags: a\n---\n    indented code", true), "    indented code", "body indentation is kept");
+
+// By default note properties keep their original export as a leading quote.
+assert.equal(removeLarkBinding(`---\ntags:\n  - a\n---\n\nBody`), "> tags:\n> - a\n\nBody");
+assert.equal(removeLarkBinding(`---\ntags:\n  - a\n---\n\nBody`, false), "> tags:\n> - a\n\nBody");
+
 assert.equal(removeBindingOnlyFrontmatterBeforeNextFrontmatter(`---
 lark_doc_url: "https://example.feishu.cn/docx/abc"
 ---
@@ -610,6 +646,21 @@ assert.deepEqual(frontmatterMetadataReplacePlan.nextState.units.map((unit) => un
 	"blk-heading",
 	"blk-body"
 ]);
+
+// Documents published by older versions start with a property quote; a normal incremental sync removes it.
+for (const strategy of ["precise", "auto"]) {
+	const dropMetadataQuotePlan = await buildSyncPlan({
+		doc: "doc-token",
+		markdown: ["# Note", "", "## 1. 背景", "", "正文"].join("\n"),
+		contentFileName: "sync.md",
+		strategy,
+		state: metadataQuoteState
+	});
+	assert.equal(dropMetadataQuotePlan.mode, "precise", `${strategy} keeps incremental sync`);
+	assert.deepEqual(dropMetadataQuotePlan.commands.map((command) => [command.command, command.blockId]), [
+		["block_delete", "blk-meta"]
+	]);
+}
 
 const doubleFrontmatterState = await createDocumentSyncStateFromRemote(
 	"doc-token",

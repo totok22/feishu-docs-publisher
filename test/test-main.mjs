@@ -496,6 +496,21 @@ headingImagePlugin.app = { vault: { read: async () => '# <img src="https://examp
 const headingImagePrepared = await headingImagePlugin.readNoteForLark({ basename: 'Note', path: 'Note.md' });
 assert.equal(headingImagePrepared.content, '# Note\n\n# Guide\n\n<img src="https://example.com/logo.png" height="32" />\n\nBody\n\n- Repositories: <https://example.com/repos>');
 assert.deepEqual(headingImagePrepared.images, [], 'external images should be imported directly');
+// Manual, save-triggered and overwrite sync all read notes through readNoteForLark.
+for (const nativeCalloutExport of [false, true]) {
+	const propertiesPlugin = createPlugin();
+	propertiesPlugin.settings.titleSource = 'first-heading';
+	propertiesPlugin.settings.nativeCalloutExport = nativeCalloutExport;
+	propertiesPlugin.settings.skipNoteProperties = true;
+	propertiesPlugin.app = { vault: { read: async () => '---\nlark_doc_url: https://example.feishu.cn/docx/doc-token\ntags:\n  - sync\naliases: [Alias]\n---\n# Heading\n\nBody\n\n---\n\n```yaml\n---\nkey: value\n---\n```\n\n> Quote' } };
+	const propertiesPrepared = await propertiesPlugin.readNoteForLark({ basename: 'Note', path: 'Note.md' });
+	assert.equal(propertiesPrepared.content, '# Heading\n\n# Heading\n\nBody\n\n---\n\n```yaml\n---\nkey: value\n---\n```\n\n> Quote');
+
+	propertiesPlugin.settings.skipNoteProperties = false;
+	const quotedPrepared = await propertiesPlugin.readNoteForLark({ basename: 'Note', path: 'Note.md' });
+	assert.match(quotedPrepared.content, /^# Heading\n\n> tags:\n> - sync\n> aliases: \[Alias\]\n\n# Heading\n/, 'default export keeps the property quote');
+	assert.doesNotMatch(quotedPrepared.content, /lark_doc_url/);
+}
 headingImagePlugin.fetchLarkDocumentWithIds = async () => ({
 	doc: 'doc-token', revisionId: 17,
 	content: '<title id="doc-token">Note</title><h1 id="guide">Guide</h1><img id="logo" src="rehosted"/><p id="body">Body</p><ul><li id="repos">Repositories: <a href="https://example.com/repos">https://example.com/repos</a></li></ul>'
@@ -2199,6 +2214,7 @@ const defaultPlugin=createPlugin();defaultPlugin.loadData=async()=>null;await de
 assert.equal(defaultPlugin.settings.nativeCalloutExport,false);
 assert.equal(defaultPlugin.settings.researchLabelColors,false);
 assert.equal(defaultPlugin.settings.updateFrontmatter,false);
+assert.equal(defaultPlugin.settings.skipNoteProperties,false,'note properties keep the original export by default');
 const classicPlugin=createPublishingPlugin();
 classicPlugin.app.vault.read=async()=>'> [!note]- Details\n> Body';
 const classicPrepared=await LarkCliSyncPlugin.prototype.readNoteForLark.call(classicPlugin,fakeNote);

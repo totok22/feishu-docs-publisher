@@ -88,6 +88,8 @@ lark_doc_url: "https://example.feishu.cn/docx/xxxx"
 
 A remote file can be bound to only one local file. Setting a link, recovering a binding, and syncing all check this, so fix any shared binding before you sync.
 
+By default, note properties (frontmatter, without binding keys) are exported as a quote at the top of the document. Turn on **Sync body only, skip note properties** to upload only the body; `---` rules in the body, YAML inside code blocks, and quotes sync as usual. The property quote at the top of published documents is deleted on the next incremental sync; if it was edited in Feishu/Lark, sync follows the usual remote protection rules.
+
 Overwrite works like this:
 
 - It keeps the bound document. With no binding, it picks one existing same-name document, saves the binding, confirms the local content was written, and only then deletes the other same-name documents in that remote folder.
@@ -231,6 +233,7 @@ Older versions did not record links when frontmatter was off. **Find existing li
 | `Title source` | First Markdown heading or file name | File name |
 | `Native Callout folding` | Export real folded parent/child blocks. First conversion rebuilds existing content; converted documents keep native sync when disabled | Off |
 | `Research label colors` | Color bold labels before a colon red on yellow in native exports | Off |
+| `Sync body only, skip note properties` | Do not write note properties to the document; upload only the body. When off, properties become a quote at the top of the document | Off |
 | `Write binding to frontmatter` | Also store the URL as `lark_doc_url`. The binding in plugin data is kept either way | Off |
 | `Open after sync` | Open the document in your browser after publish or sync | On |
 | `Sync strategy` | `Auto (recommended)`: small edits update only the changed blocks, large or complex ones fall back to a full overwrite. `Safe precise sync`: never overwrites, reports an error instead. `Overwrite sync`: rewrites the remote document every time | Auto |
