@@ -45,6 +45,7 @@ async function run() {
 		await testPreciseInsertRefreshesState(workspace);
 		await testPreciseHeadingInsertUsesXml(workspace);
 		await testPreciseDeleteRefreshesState(workspace);
+		await testPrePushSkipsNotePropertiesAndDropsLegacyQuote(workspace);
 		await testPreciseRefreshRetriesStaleRemote(workspace);
 		await testPreciseRefreshUsesUpdateRevisionBeforeFetchingWithIds(workspace);
 		await testPreciseRefreshUsesVisibleBlockStateWhenMarkdownIsStale(workspace);
@@ -338,6 +339,43 @@ async function testPreciseDeleteRefreshesState(workspace) {
 	assert.equal(documentState.units.length, 1);
 	assert.equal(documentState.units[0].blockId, "blk-1");
 	assert.equal(documentState.contentHash, await createContentHash("# bound\n\nBody"));
+}
+
+async function testPrePushSkipsNotePropertiesAndDropsLegacyQuote(workspace) {
+	await resetWorkspaceFiles(workspace);
+	await writeFile(join(workspace, "bound.md"), [
+		"---",
+		"lark_doc_url: https://example.feishu.cn/docx/doc-token",
+		"tags:",
+		"  - sync",
+		"---",
+		"Body"
+	].join("\n"));
+	await execFileAsync("git", ["add", "bound.md"], { cwd: workspace });
+	await writeSettings(workspace, { autoSyncMode: "pre-push", syncStrategy: "precise", language: "en", skipNoteProperties: true });
+	// State left by an older version, which exported the properties as a leading quote.
+	await writeSyncStateWithUnits(workspace, "https://example.feishu.cn/docx/doc-token", "# bound\n\n> tags:\n> - sync\n\nBody", [
+		{
+			stableId: "0:blockquote",
+			kind: "blockquote",
+			hash: await createContentHash("> tags:\n> - sync"),
+			blockId: "blk-meta"
+		},
+		{
+			stableId: "1:paragraph",
+			kind: "paragraph",
+			hash: await createContentHash("Body"),
+			blockId: "blk-1"
+		}
+	]);
+	await clearLog(workspace);
+	await runHook(workspace);
+	const log = await readLog(workspace);
+	assert.match(log, /docs \+update .*--command block_delete .*--block-id blk-meta/);
+	assert.doesNotMatch(log, /--command overwrite/);
+	const documentState = (await readSyncState(workspace)).documents["doc-token"];
+	assert.deepEqual(documentState.units.map((unit) => unit.blockId), ["blk-1"]);
+	assert.equal(documentState.contentHash, await createContentHash("# bound\n\nBody"), "only the body is exported");
 }
 
 async function testPreciseRefreshRetriesStaleRemote(workspace) {

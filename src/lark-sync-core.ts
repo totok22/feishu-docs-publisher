@@ -414,7 +414,24 @@ export function touchDocumentSyncState(state: DocumentSyncState): DocumentSyncSt
 	};
 }
 
-export function removeLarkBinding(content: string): string {
+/**
+ * Leading note properties as Obsidian reads them: `---` alone on the first line through the next
+ * line that is `---` alone. Later `---` rules, YAML inside code blocks and quotes are body content.
+ */
+const LEADING_FRONTMATTER_PATTERN = /^\uFEFF?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Prepare note content for export. Binding keys never reach Feishu. By default the remaining note
+ * properties become a quote at the top of the document; with `skipNoteProperties` the whole leading
+ * frontmatter is dropped and only the body is exported. Content without frontmatter is unchanged.
+ */
+export function removeLarkBinding(content: string, skipNoteProperties = false): string {
+	if (!skipNoteProperties) return quoteNotePropertiesForExport(content);
+	const frontmatter = LEADING_FRONTMATTER_PATTERN.exec(content);
+	return frontmatter ? content.slice(frontmatter[0].length).replace(/^(?:[ \t]*\r?\n)+/, "") : content;
+}
+
+function quoteNotePropertiesForExport(content: string): string {
 	if (!content.startsWith("---")) {
 		return content;
 	}

@@ -339,7 +339,7 @@ async function syncMarkdownTask(task, settings, syncState) {
 	try {
 		const file = { basename: basename(task.filePath, ".md") };
 		const normalizedContent = removeBindingOnlyFrontmatterBeforeNextFrontmatter(task.content);
-		const rawMarkdownForLark = prepareNoteContentForLark(file, removeLarkBinding(normalizedContent), settings.titleSource, warning => console.warn(`[Feishu export] ${task.repoRelativePath}: ${warning}`), settings.nativeCalloutExport === true || !!nativeStateForTask(settings, task));
+		const rawMarkdownForLark = prepareNoteContentForLark(file, removeLarkBinding(normalizedContent, settings.skipNoteProperties === true), settings.titleSource, warning => console.warn(`[Feishu export] ${task.repoRelativePath}: ${warning}`), settings.nativeCalloutExport === true || !!nativeStateForTask(settings, task));
 		const pdfPrepared = await preparePdfCropImages({vaultRoot:task.vaultRoot,markdownPath:task.repoRelativePath,content:rawMarkdownForLark});
 		const markdownForLark = rewritePublishedPdfLinks(pdfPrepared.content,
 			buildPublishedPdfTargets(settings.pdfBindings, settings.disconnectedFolders),
