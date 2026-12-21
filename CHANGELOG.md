@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-21
+
 ### 新增
 
 - 新增设置「只同步正文，跳过笔记属性」（默认关闭，保持原有导出方式）。开启后，文件开头的属性（frontmatter）不再转成引用块写入飞书，只识别文件开头的合法 frontmatter，正文中的 `---` 分隔线、代码块内的 YAML 和普通引用块保留。手动同步、保存后自动同步、覆盖同步和 Git pre-push 都读取这一设置。「写入 frontmatter 绑定信息」仍只控制是否把飞书链接写回笔记。开启后，已发布文档开头的属性引用块会在下次增量同步时删除。
@@ -13,6 +15,12 @@
 ### 修复
 
 - 原生 Callout 折叠同步提交创建嵌套块请求前，移除转换结果中表格的只读字段 `table.property.merge_info`，修复含表格笔记报 `invalid param` 的问题。表格行列、列宽、单元格、Callout 和图片处理不变。旧版本保存的待重试请求仍含该字段时：先回读远端确认上次插入未生效，再写入去掉该字段的请求并换用新的 `client_token`；无法确认时按原请求和原 token 重放，不改写，避免重复插入。
+- 改善 macOS 和 Linux 上的 npm 与 Node.js 检测。常规路径不可用时，检查 npx 同目录下的 npm 和 NVM 安装目录。忽略登录 Shell 的启动提示，优先使用选定程序所在目录的 Node.js。
+- 安装脚本遇到源文件和目标文件相同的情况时跳过复制。
+
+### 开发
+
+- PR 自动运行测试和生产构建，并检查 Git hook 的生成文件是否与源码一致。
 
 ## [0.4.3] - 2026-11-01
 
@@ -131,7 +139,8 @@
 - 处理旧版 Wiki 文档的 owner 解析、标题附近的导入图片、飞书引用块和 URL 往返格式。
 - 完善目录发布、PDF 引用和 pre-push 同步中的去重与绑定恢复。
 
-[Unreleased]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.3...HEAD
+[Unreleased]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.4...HEAD
+[0.4.4]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.3...0.4.4
 [0.4.3]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.2...0.4.3
 [0.4.2]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.1...0.4.2
 [0.4.1]: https://github.com/totok22/feishu-docs-publisher/compare/0.4.0...0.4.1
