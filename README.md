@@ -38,6 +38,8 @@ The script copies the build into the vault's plugin folder, and refreshes the ho
 
 Open **Settings → Feishu Docs Publisher → CLI & authorization**. No terminal is needed.
 
+On macOS and Linux, the plugin also looks for npm beside npx and in NVM installations under `$NVM_DIR` or `~/.nvm`. If the active version is unavailable, it tries installed stable versions from newest to oldest.
+
 1. If npm is missing, click **Download Node.js**, install it, then click **Check again**.
 2. Click **Install lark-cli**. The same button upgrades it later.
 3. First time only: under **CLI app configuration**, choose Feishu or Lark, click **Create app**, and finish the flow in your browser.

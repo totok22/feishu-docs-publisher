@@ -38,6 +38,9 @@ for file in manifest.json main.js lark-sync-core.mjs lark-cli-command.mjs README
     exit 1
   fi
 
+  if [ "$REPO_DIR/$file" -ef "$PLUGIN_DIR/$file" ]; then
+    continue
+  fi
   cp "$REPO_DIR/$file" "$PLUGIN_DIR/$file"
 done
 

@@ -19,9 +19,9 @@ import {
 } from "obsidian";
 import { ChildProcess, execFile, spawn } from "child_process";
 import { constants } from "fs";
-import { access, chmod, copyFile, mkdir, readFile, rename, stat } from "fs/promises";
+import { access, chmod, copyFile, mkdir, readFile, readdir, rename, stat } from "fs/promises";
 import { mkdtemp, rm, writeFile } from "fs/promises";
-import { basename, dirname, join } from "path";
+import { basename, dirname, isAbsolute, join } from "path";
 import { homedir, tmpdir } from "os";
 import process from "process";
 import { promisify } from "util";
@@ -2310,16 +2310,16 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		const candidates = [
 			"/opt/homebrew/bin/node",
 			"/usr/local/bin/node",
-			join(homedir(), ".nvm/current/bin/node"),
-			NODE_COMMAND
+			join(homedir(), ".nvm/current/bin/node")
 		];
 
 		for (const candidate of candidates) {
-			if (candidate === NODE_COMMAND || await this.canExecute(candidate)) {
+			if (await this.canExecute(candidate)) {
 				return candidate;
 			}
 		}
 
+		for await (const node of this.nvmExecutables("node")) return node;
 		return NODE_COMMAND;
 	}
 
@@ -5131,21 +5131,47 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		return { installed: true, version: "", error: lastError || this.t("cliStatusVersionUnknown") };
 	}
 
+	private async *npmCandidates(): AsyncGenerator<string> {
+		const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+		const resolved = await this.resolveCommandFromLoginShell("npm");
+		if (resolved) yield resolved;
+		yield npm;
+		if (process.platform === "win32") {
+			yield "npm";
+			return;
+		}
+
+		// Only start more shells or scan NVM if ordinary discovery failed.
+		const npx = await this.resolveCommandFromLoginShell("npx");
+		if (npx) yield join(dirname(npx), "npm");
+		yield* this.nvmExecutables("npm");
+	}
+
+	private async *nvmExecutables(command: "node" | "npm"): AsyncGenerator<string> {
+		if (process.platform === "win32") return;
+		const root = process.env.NVM_DIR || join(homedir(), ".nvm");
+		if (!isAbsolute(root)) return;
+		const versionsDir = join(root, "versions", "node");
+		const versions = await readdir(versionsDir).catch((): string[] => []);
+		for (const version of versions.filter(value => /^v\d+\.\d+\.\d+$/.test(value))
+			.sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
+			const candidate = join(versionsDir, version, "bin", command);
+			if (await this.canExecute(candidate)) yield candidate;
+		}
+	}
+
 	private async getNpmToolStatus(): Promise<LarkCliToolStatus> {
-		const loginShellPath = await this.resolveCommandFromLoginShell("npm").catch(() => "");
-		const candidates = uniquePathEntries([
-			loginShellPath,
-			process.platform === "win32" ? "npm.cmd" : "npm",
-			"npm"
-		]);
+		const tried = new Set<string>();
 		let lastError = "";
-		for (const candidate of candidates) {
+		for await (const candidate of this.npmCandidates()) {
+			if (tried.has(candidate)) continue;
+			tried.add(candidate);
 			const result = await this.runExecutableCapture(candidate, ["--version"], 10_000);
 			if (result.ok) {
-				const version = parseNpmVersionOutput(`${result.stdout}\n${result.stderr}`);
-				return { available: true, version, path: candidate, error: "" };
+				const version = parseNpmVersionOutput(result.stdout);
+				if (version) return { available: true, version, path: candidate, error: "" };
 			}
-			lastError = result.error;
+			lastError = result.error || lastError;
 		}
 		return { available: false, version: "", path: "", error: lastError };
 	}
@@ -5432,20 +5458,24 @@ exec "${nodePath}" "${scriptPath}" "$@"
 	}
 
 	private async resolveCommandFromLoginShell(command: string): Promise<string> {
+		if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(command)) return "";
+		return this.readLoginShellValue(`command -v ${command}`, true);
+	}
+
+	private async readLoginShellValue(query: string, requireAbsolute = false): Promise<string> {
+		// Ignore startup and logout messages, including on failed lookups.
+		const script = `printf '\\n__FEISHU_BEGIN__\\n' && ${query} && printf '\\n__FEISHU_END__\\n'`;
 		for (const shell of this.getShellCandidates()) {
 			try {
-				const { stdout } = await execFileAsync(shell, ["-lc", `command -v ${command}`], {
-					maxBuffer: 1024 * 1024
+				const { stdout } = await execFileAsync(shell, ["-lc", script], {
+					timeout: 5000, maxBuffer: 1024 * 1024
 				});
-				const resolvedPath = stdout.trim().split(/\r?\n/)[0] || "";
-				if (resolvedPath) {
-					return resolvedPath;
-				}
+				const value = stdout.match(/(?:^|\n)__FEISHU_BEGIN__\r?\n([^\r\n]+)\r?\n(?:\r?\n)?__FEISHU_END__\r?\n/)?.[1];
+				if (value && (!requireAbsolute || isAbsolute(value))) return value;
 			} catch {
 				// Try the next shell candidate.
 			}
 		}
-
 		return "";
 	}
 
@@ -5468,21 +5498,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 	}
 
 	private async resolveLoginShellPathUncached(): Promise<string> {
-		for (const shell of this.getShellCandidates()) {
-			try {
-				const { stdout } = await execFileAsync(shell, ["-lc", "printf %s \"$PATH\""], {
-					maxBuffer: 1024 * 1024
-				});
-				const path = stdout.trim();
-				if (path) {
-					return path;
-				}
-			} catch {
-				// Try the next shell candidate.
-			}
-		}
-
-		return "";
+		return this.readLoginShellValue('printf %s "$PATH"');
 	}
 
 	private clearLarkCliCommandCache(): void {
@@ -6521,7 +6537,7 @@ class LarkCliSyncSettingTab extends PluginSettingTab {
 			}
 			lines.push(status.npm.available
 				? this.plugin.t("cliStatusNpmReady", { version: status.npm.version || "npm" })
-				: this.plugin.t("cliStatusNpmMissing"));
+				: [this.plugin.t("cliStatusNpmMissing"), status.npm.error.slice(0, 400)].filter(Boolean).join("\n"));
 			if (status.installed) {
 				if (status.latestVersion && status.updateAvailable) {
 					lines.push(this.plugin.t("cliStatusUpdateAvailable", { version: status.latestVersion }));

@@ -57,6 +57,11 @@ assert.equal(formatUnsupportedLarkCliVersion("1.0.53"), "lark-cli 版本过低�
 assert.equal(stripWrappingQuotes('"C:\\nvm4w\\nodejs\\lark-cli.cmd"'), "C:\\nvm4w\\nodejs\\lark-cli.cmd");
 assert.deepEqual(uniquePathEntries(["a", "", "a", "b"]), ["a", "b"]);
 
+if (process.platform !== "win32") {
+	const selected = buildCommandEnvironment("/nvm/node/bin/npm", { loginShellPath: "/usr/bin:/bin" });
+	assert.equal(selected.PATH.split(":")[0], "/nvm/node/bin");
+}
+
 const env = {
 	NVM_SYMLINK: "C:\\Program Files\\nodejs",
 	APPDATA: "",

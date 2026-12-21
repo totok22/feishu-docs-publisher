@@ -38,6 +38,8 @@ npm run build
 
 打开 **设置 → Feishu Docs Publisher → CLI 与授权**，不需要打开终端。
 
+在 macOS 和 Linux 上，插件还会查找 npx 同目录下的 npm，并检查 `$NVM_DIR` 或 `~/.nvm`。当前版本不可用时，按版本从新到旧尝试已安装的稳定版。
+
 1. 没有 npm 的话，点「下载 Node.js」，装好后点「重新检测」。
 2. 点「安装 lark-cli」。以后有新版本，还是这个按钮来升级。
 3. 仅首次使用：在「CLI 应用配置」选飞书或 Lark，点「创建应用」，在浏览器里走完官方流程。

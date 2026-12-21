@@ -1656,6 +1656,53 @@ sharedPdf.runLarkCli = async () => assert.fail("Shared PDFs must not be uploaded
 await assert.rejects(sharedPdf.syncPdfFileUnlocked({ path: "One.pdf" }), /Two.pdf/);
 assert.equal(sharedPdf.t("menuOverwriteSyncToLark"), "Lark: 覆盖同步到飞书");
 
+if (process.platform !== "win32") {
+	const root = await mkdtemp(join(tmpdir(), "npm discovery "));
+	const previous = process.env.NVM_DIR;
+	try {
+		const probe = createPlugin();
+		const shell = join(root, "noisy-shell");
+		await writeFile(shell, `#!/bin/sh
+echo /bogus/startup
+export PATH="/opt/test bin:/bin"
+eval "$2"
+echo /bogus/logout
+`, { mode: 0o755 });
+		probe.getShellCandidates = () => [shell];
+		assert.equal(await probe.resolveLoginShellPathUncached(), "/opt/test bin:/bin");
+		assert.equal(await probe.resolveCommandFromLoginShell("sh"), "/bin/sh");
+		assert.equal(await probe.resolveCommandFromLoginShell("missing_feishu_command"), "");
+		assert.equal(await probe.resolveCommandFromLoginShell("echo"), "");
+
+		process.env.NVM_DIR = root;
+		const npmPath = version => join(root, "versions", "node", version, "bin", "npm");
+		for (const version of ["v9.2.0", "v22.1.0", "v22.10.0", "v99.0.0-beta"]) {
+			await mkdir(join(npmPath(version), ".."), { recursive: true });
+			await writeFile(npmPath(version), "#!/bin/sh\necho 10.9.0\n", { mode: 0o755 });
+		}
+		probe.resolveCommandFromLoginShell = async () => "";
+		const node = join(npmPath("v22.10.0"), "..", "node");
+		await writeFile(node, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		probe.canExecute = async path => path.startsWith(root);
+		assert.equal(await probe.resolveNodePath(), node);
+		const attempts = [];
+		probe.runExecutableCapture = async path => {
+			attempts.push(path);
+			return path === "npm" ? { ok: false, error: "not found" } : { ok: true, stdout: "10.9.0" };
+		};
+		assert.equal((await probe.getNpmToolStatus()).path, npmPath("v22.10.0"));
+		assert.deepEqual(attempts, ["npm", npmPath("v22.10.0")]);
+		probe.resolveCommandFromLoginShell = async cmd => cmd === "npx" ? "/manager/bin/npx" : "";
+		assert.equal((await probe.getNpmToolStatus()).path, "/manager/bin/npm");
+		probe.resolveCommandFromLoginShell = async () => "/active/bin/npm";
+		assert.equal((await probe.getNpmToolStatus()).path, "/active/bin/npm");
+	} finally {
+		if (previous === undefined) delete process.env.NVM_DIR;
+		else process.env.NVM_DIR = previous;
+		await rm(root, { recursive: true, force: true });
+	}
+}
+
 const cliStatusPlugin = createPlugin();
 cliStatusPlugin.probeLarkCliVersion = async () => ({ installed: true, version: "1.0.54", error: "" });
 cliStatusPlugin.getNpmToolStatus = async () => ({ available: true, version: "10.9.0", path: "/opt/homebrew/bin/npm", error: "" });
