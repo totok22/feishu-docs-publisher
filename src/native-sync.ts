@@ -208,6 +208,24 @@ export async function convertNativeDocument(
 	return tree;
 }
 
+/**
+ * The convert API returns read-only fields that the create-descendant API rejects with
+ * "invalid param": converted tables carry `table.property.merge_info`, which must be dropped
+ * before submission. Rows, columns, widths and cells stay untouched.
+ */
+export function stripReadOnlyDescendantFields(blocks: NativeBlock[]): { blocks: NativeBlock[]; changed: boolean } {
+	let changed = false;
+	const result = blocks.map((block) => {
+		const table = block.table;
+		if (!isRecord(table) || !isRecord(table.property) || !("merge_info" in table.property)) return block;
+		changed = true;
+		const property: Record<string, unknown> = { ...table.property };
+		delete property.merge_info;
+		return { ...block, table: { ...table, property } };
+	});
+	return { blocks: result, changed };
+}
+
 function descendants(ids: string[], byId: Map<string, NativeBlock>): NativeBlock[] {
 	const result: NativeBlock[] = [];
 	for (const id of ids) {
@@ -242,9 +260,43 @@ export async function syncNativeDocument(
 	async function finishPending(): Promise<void> {
 		const pending = state.pending!;
 		if (!pending.inserted && pending.request.children_id.length) {
-			const response = await host.api("POST", `${base(doc)}/blocks/${doc}/descendant`, pending.request, {
-				client_token: pending.clientToken
-			});
+			const sanitized = stripReadOnlyDescendantFields(pending.request.descendants);
+			let replayedLegacyRequest = false;
+			if (sanitized.changed) {
+				// Requests journaled by older versions still carry merge_info. Feishu documents client_token
+				// as an idempotency key but not what happens when it is reused with a different body, so only
+				// rewrite the request under a new token once the remote root list proves the earlier attempt
+				// inserted nothing. Otherwise replay the original request with its original token unchanged.
+				const index = pending.request.index;
+				const insertedCount = pending.request.children_id.length;
+				const beforeInsert = [
+					...pending.units.slice(0, index).map((unit) => unit.id),
+					...pending.remove,
+					...pending.units.slice(index + insertedCount).map((unit) => unit.id)
+				];
+				const current = await readNativeSnapshot(doc, host.api);
+				if (JSON.stringify(current.roots) === JSON.stringify(beforeInsert)) {
+					pending.request = { ...pending.request, descendants: sanitized.blocks };
+					pending.clientToken = randomUUID();
+					await host.save(state);
+				} else {
+					replayedLegacyRequest = true;
+				}
+			}
+			let response: Record<string, unknown>;
+			try {
+				response = await host.api("POST", `${base(doc)}/blocks/${doc}/descendant`, pending.request, {
+					client_token: pending.clientToken
+				});
+			} catch (error) {
+				if (!replayedLegacyRequest) throw error;
+				const message = error instanceof Error ? error.message : String(error);
+				throw new Error(
+					`${message}（待重试的原生折叠请求来自旧版本，含表格只读字段 merge_info；` +
+						"远端根块已与请求前不同，无法确认上次插入是否生效，因此只按原请求重放，未改写。" +
+						"请检查飞书文档是否有他人改动，恢复后再同步；事务已保留。）"
+				);
+			}
 			const relations = new Map<string, string>();
 			const mappings: unknown = response.block_id_relations ?? [];
 			if (!Array.isArray(mappings)) throw new Error("Invalid created block mapping");
@@ -420,7 +472,7 @@ export async function syncNativeDocument(
 			? [{ id: block.block_id, placeholder: marker }]
 			: [];
 	});
-	const wireBlocks = JSON.parse(JSON.stringify(requestBlocks)) as NativeBlock[];
+	const wireBlocks = stripReadOnlyDescendantFields(JSON.parse(JSON.stringify(requestBlocks)) as NativeBlock[]).blocks;
 	for (const block of wireBlocks) {
 		if (imageUploads.some((image) => image.id === block.block_id) && isRecord(block.image))
 			delete block.image.token;

@@ -27,7 +27,7 @@ function server() {
 	const tokens = new Map();
 	const calls = [];
 	const api = async (method, path, body, params) => {
-		calls.push({ method, path, body: structuredClone(body) });
+		calls.push({ method, path, body: structuredClone(body), params: structuredClone(params) });
 		if (path.endsWith("/convert")) {
 			convertCount++;
 			// This fixture models conversion boundaries; real API rendering needs manual acceptance.
@@ -36,8 +36,35 @@ function server() {
 				.map((s) => s.trim())
 				.filter(Boolean);
 			const imageUrls = [];
+			const nested = [];
 			const out = parts.map((part, i) => {
 				const id = "temp" + convertCount + "-" + i;
+				if (part.startsWith("|")) {
+					// Model the convert API's table shape, including the read-only merge_info field.
+					const rows = part.split("\n").filter((line) => !/^\|[\s|:-]+\|$/.test(line));
+					const cells = rows.flatMap((row, r) =>
+						row.split("|").slice(1, -1).map((value, c) => ({ id: `${id}-c${r}${c}`, value: value.trim() }))
+					);
+					const columns = cells.length / rows.length;
+					for (const cell of cells) {
+						nested.push({ block_id: cell.id, block_type: 32, table_cell: {}, children: [cell.id + "-t"] });
+						nested.push(text(cell.id + "-t", cell.value));
+					}
+					return {
+						block_id: id,
+						block_type: 31,
+						children: cells.map((cell) => cell.id),
+						table: {
+							cells: cells.map((cell) => cell.id),
+							property: {
+								row_size: rows.length,
+								column_size: columns,
+								column_width: Array(columns).fill(100),
+								merge_info: cells.map(() => ({ row_span: 1, col_span: 1 }))
+							}
+						}
+					};
+				}
 				const img = /^!\[\]\(([^)]+)\)$/.exec(part);
 				if (img) {
 					imageUrls.push({ block_id: id, image_url: img[1] });
@@ -56,7 +83,7 @@ function server() {
 				return block;
 			});
 			return {
-				blocks: out,
+				blocks: [...out, ...nested],
 				first_level_block_ids: out.map((b) => b.block_id),
 				block_id_to_image_urls: imageUrls
 			};
@@ -74,6 +101,9 @@ function server() {
 		}
 		if (path.endsWith("/descendant")) {
 			if (tokens.has(params.client_token)) return tokens.get(params.client_token);
+			// Feishu rejects the convert API's read-only table merge_info on create.
+			if (body.descendants.some((b) => b.table?.property && "merge_info" in b.table.property))
+				throw new Error("invalid param (1770001)");
 			const ids = new Map(body.descendants.map((b) => [b.block_id, "remote" + ++serial]));
 			for (const old of body.descendants) {
 				const b = structuredClone(old);
@@ -392,3 +422,136 @@ await assert.rejects(() => readNativeSnapshot("doc", async (_method, path) =>
 await assert.rejects(() => convertNativeDocument("Text", async () => ({
 	blocks: [text("x", "Text")], first_level_block_ids: [42]
 })), /Native conversion response incomplete/);
+
+// Tables converted by Feishu carry read-only merge_info, which the descendant API rejects.
+const tableSource = "Intro\n\n> [!note]- Fees\n> | Item | Cost |\n> |---|---|\n> | A | 1 |\n\nOutro";
+const hasMergeInfo = (blocks) => blocks.some((b) => b.table?.property && "merge_info" in b.table.property);
+const descendantCalls = (srv) => srv.calls.filter((c) => c.path.endsWith("/descendant"));
+{
+	const fresh = server();
+	const result = await syncNativeDocument("doc", tableSource, fresh.host);
+	const [request] = descendantCalls(fresh);
+	assert.equal(hasMergeInfo(request.body.descendants), false, "new requests must not send merge_info");
+	const table = request.body.descendants.find((b) => b.block_type === 31);
+	assert.deepEqual(
+		{ ...table.table.property },
+		{ row_size: 2, column_size: 2, column_width: [100, 100] },
+		"rows, columns and widths are preserved"
+	);
+	assert.equal(table.children.length, 4);
+	assert.equal(table.table.cells.length, 4);
+	const callout = fresh.blocks.get(result.units[1].id);
+	assert.equal(callout.text.style.folded, true, "native Callout stays folded");
+	const remoteTable = fresh.blocks.get(callout.children[0]);
+	assert.equal(remoteTable.block_type, 31, "table stays inside the Callout");
+	assert.deepEqual(
+		remoteTable.children.map((id) => fresh.blocks.get(fresh.blocks.get(id).children[0]).text.elements[0].text_run.content),
+		["Item", "Cost", "A", "1"]
+	);
+	assert.equal(result.pending, undefined);
+	// Local unit hashes still come from the converted tree, so an unchanged note stays a no-op.
+	const before = fresh.calls.length;
+	await syncNativeDocument("doc", tableSource, fresh.host, result);
+	assert.equal(fresh.calls.filter((c, i) => i >= before && c.method !== "GET").length, 0);
+}
+
+/** Journal a pending request, then make it look like one persisted by an older version. */
+async function legacyPendingFixture(seedRoots = []) {
+	const srv = server();
+	for (const id of seedRoots) {
+		srv.blocks.set(id, text(id, "Old " + id));
+		srv.blocks.get("doc").children.push(id);
+	}
+	const offline = {
+		...srv.host,
+		api: async (method, path, body, params) => {
+			if (path.endsWith("/descendant")) throw new Error("network down");
+			return srv.host.api(method, path, body, params);
+		}
+	};
+	await assert.rejects(() => syncNativeDocument("doc", tableSource, offline), /network down/);
+	const legacy = srv.state;
+	assert.ok(legacy.pending && !legacy.pending.inserted);
+	for (const block of legacy.pending.request.descendants) {
+		if (block.block_type === 31)
+			block.table.property.merge_info = block.table.cells.map(() => ({ row_span: 1, col_span: 1 }));
+	}
+	assert.ok(hasMergeInfo(legacy.pending.request.descendants));
+	return { srv, legacy };
+}
+
+// Legacy pending request, nothing inserted yet: rewrite under a fresh token, insert exactly once.
+{
+	const { srv, legacy } = await legacyPendingFixture(["old-1", "old-2"]);
+	const saves = [];
+	const host = {
+		...srv.host,
+		save: async (state) => {
+			saves.push(structuredClone(state));
+			await srv.host.save(state);
+		}
+	};
+	srv.calls.length = 0;
+	const result = await syncNativeDocument("doc", tableSource, host, legacy);
+	const posts = descendantCalls(srv);
+	assert.equal(posts.length, 1, "the pending request is submitted once");
+	assert.equal(hasMergeInfo(posts[0].body.descendants), false);
+	const rewritten = saves[0].pending;
+	assert.notEqual(rewritten.clientToken, legacy.pending.clientToken, "a changed body never reuses the old token");
+	assert.equal(hasMergeInfo(rewritten.request.descendants), false, "the rewrite is journaled before the POST");
+	assert.equal(posts[0].params.client_token, rewritten.clientToken, "the POST uses the journaled new token");
+	assert.equal(result.pending, undefined);
+	assert.deepEqual(srv.blocks.get("doc").children, result.units.map((u) => u.id));
+	assert.equal(result.units.length, 3, "old roots are replaced, no duplicate content");
+	assert.ok(!srv.blocks.has("old-1") && !srv.blocks.has("old-2"));
+}
+
+// Legacy pending whose earlier attempt did insert (response lost): replay the original request unchanged.
+{
+	const srv = server();
+	let lose = true;
+	const flaky = {
+		...srv.host,
+		api: async (method, path, body, params) => {
+			const response = await srv.host.api(method, path, body, params);
+			if (lose && path.endsWith("/descendant")) {
+				lose = false;
+				throw new Error("response lost");
+			}
+			return response;
+		}
+	};
+	await assert.rejects(() => syncNativeDocument("doc", tableSource, flaky), /response lost/);
+	const legacy = srv.state;
+	const original = legacy.pending.clientToken;
+	for (const block of legacy.pending.request.descendants) {
+		if (block.block_type === 31)
+			block.table.property.merge_info = block.table.cells.map(() => ({ row_span: 1, col_span: 1 }));
+	}
+	const rootsBefore = srv.blocks.get("doc").children.length;
+	srv.calls.length = 0;
+	const result = await syncNativeDocument("doc", tableSource, srv.host, legacy);
+	const [replay] = descendantCalls(srv);
+	assert.equal(replay.body.descendants.length, legacy.pending.request.descendants.length);
+	assert.ok(hasMergeInfo(replay.body.descendants), "an unprovable rewrite falls back to the original body");
+	assert.equal(srv.blocks.get("doc").children.length, rootsBefore, "idempotent replay inserts nothing new");
+	assert.equal(result.pending, undefined);
+	assert.equal(replay.params.client_token, original, "the replay keeps the original idempotency token");
+}
+
+// Legacy pending, remote roots changed by someone else: do not rewrite, keep the transaction, explain why.
+{
+	const { srv, legacy } = await legacyPendingFixture(["old-1"]);
+	srv.blocks.set("human", text("human", "Remote addition"));
+	srv.blocks.get("doc").children.push("human");
+	srv.calls.length = 0;
+	const saves = [];
+	await assert.rejects(
+		() => syncNativeDocument("doc", tableSource, { ...srv.host, save: async (s) => saves.push(s) }, legacy),
+		/只按原请求重放，未改写/
+	);
+	assert.equal(saves.length, 0, "the legacy transaction is not modified");
+	assert.deepEqual(srv.blocks.get("doc").children, ["old-1", "human"]);
+	assert.equal(srv.calls.filter((c) => c.method === "DELETE").length, 0);
+}
+console.log("Native table merge_info stripping and legacy pending recovery tests passed");
