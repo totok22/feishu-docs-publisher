@@ -111,7 +111,7 @@ Only the main toggles are listed here; see the [full settings table (中文)](./
 
 - **Migrating from `feishu-lark-cli-sync`**: on first desktop startup the plugin copies `data.json` and `lark-sync-state.json` from the old plugin folder if the new `data.json` does not exist yet. Disable the old plugin and re-open Obsidian to refresh any `pre-push` hook. Manual copy steps are in [docs/usage.md](./docs/usage.md#从-feishu-lark-cli-sync-迁移) (中文).
 - **Development**: `npm install`, `npm test` (typecheck + tests), `npm run build` (writes gitignored `main.js`), or `npm run check` (both). Release steps are in [docs/releasing.md](./docs/releasing.md) (中文); history is in [CHANGELOG.md](./CHANGELOG.md).
-- **Credits**: forked from `wanghuan9/obsidian-feishu-lark-cli-sync` (huan.wang, MIT) starting from `0.1.26` under the new plugin ID `feishu-docs-publisher`, maintained by [totok22](https://github.com/totok22). Native Callouts, PDF crops, and research colors are adapted from [HeShiLie's fork](https://github.com/HeShiLie/feishu-docs-publisher). Unrelated to [zktww/feishu-lark-sync](https://github.com/zktww/feishu-lark-sync).
+- **Credits**: forked from `wanghuan9/obsidian-feishu-lark-cli-sync` (huan.wang, MIT) starting from `0.1.26` under the new plugin ID `feishu-docs-publisher`, maintained by [totok22](https://github.com/totok22). Native Callouts, PDF crops, and research colors are adapted from the fork maintained by [HeShiLie](https://github.com/HeShiLie). Unrelated to [zktww/feishu-lark-sync](https://github.com/zktww/feishu-lark-sync).
 
 ## License
 

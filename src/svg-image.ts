@@ -118,12 +118,12 @@ function isRenderedPng(png: Buffer, input: SvgRenderInput): boolean {
 export async function renderSvgInBrowser(input: SvgRenderInput): Promise<Buffer> {
 	const url = URL.createObjectURL(new Blob([input.svg], { type: "image/svg+xml" }));
 	const image = new Image();
-	const canvas = document.createElement("canvas");
+	const canvas = createEl("canvas");
 	try {
 		await new Promise<void>((resolve, reject) => {
-			const timer = setTimeout(() => { image.src = ""; reject(new Error("SVG 图片解码超时")); }, 30_000);
-			image.onload = () => { clearTimeout(timer); resolve(); };
-			image.onerror = () => { clearTimeout(timer); reject(new Error("无法解码 SVG 图片，请检查文件内容")); };
+			const timer = window.setTimeout(() => { image.src = ""; reject(new Error("SVG 图片解码超时")); }, 30_000);
+			image.onload = () => { window.clearTimeout(timer); resolve(); };
+			image.onerror = () => { window.clearTimeout(timer); reject(new Error("无法解码 SVG 图片，请检查文件内容")); };
 			image.src = url;
 		});
 		canvas.width = input.width;

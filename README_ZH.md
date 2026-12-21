@@ -111,7 +111,7 @@ macOS / Linux 上还会检查 `npx` 同目录以及 `$NVM_DIR` / `~/.nvm`。探�
 
 - **从 `feishu-lark-cli-sync` 迁移**：桌面端首次启动时，若新目录下没有 `data.json`，会自动从旧插件目录复制 `data.json` 和 `lark-sync-state.json`。启用本插件后请禁用旧插件，并用 `pre-push` 的话打开一次 Obsidian 刷新 hook。手动复制命令见 [docs/usage.md](./docs/usage.md#从-feishu-lark-cli-sync-迁移)。
 - **开发**：`npm install`、`npm test`（类型检查 + 测试）、`npm run build`（生成被 gitignore 的 `main.js`），或 `npm run check`（全跑）。发版步骤见 [docs/releasing.md](./docs/releasing.md)，变更历史见 [CHANGELOG.md](./CHANGELOG.md)。
-- **来源**：基于 `wanghuan9/obsidian-feishu-lark-cli-sync`（作者 huan.wang，MIT）从 `0.1.26` 派生，插件 ID 改为 `feishu-docs-publisher`，由 [totok22](https://github.com/totok22) 维护。原生 Callout、PDF 裁剪和科研配色源自 [HeShiLie 的 fork](https://github.com/HeShiLie/feishu-docs-publisher)。与 [zktww/feishu-lark-sync](https://github.com/zktww/feishu-lark-sync) 无关。
+- **来源**：基于 `wanghuan9/obsidian-feishu-lark-cli-sync`（作者 huan.wang，MIT）从 `0.1.26` 派生，插件 ID 改为 `feishu-docs-publisher`，由 [totok22](https://github.com/totok22) 维护。原生 Callout、PDF 裁剪和科研配色源自 [HeShiLie](https://github.com/HeShiLie) 的分支。与 [zktww/feishu-lark-sync](https://github.com/zktww/feishu-lark-sync) 无关。
 
 ## 许可
 
