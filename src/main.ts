@@ -228,6 +228,7 @@ const LARK_CLI_INSTALL_TIMEOUT_MS = 10 * 60_000;
 const LARK_CLI_LOGIN_TIMEOUT_MS = 12 * 60_000;
 const LARK_CLI_CONFIGURATION_TIMEOUT_MS = 12 * 60_000;
 const FALLBACK_LOGIN_SHELLS = ["/bin/zsh", "/bin/bash", "/bin/sh"];
+const LARK_WIKI_NODE_DELETED_CODE = 131012;
 const STAGED_PUBLISH_THRESHOLD_BYTES = 100 * 1024;
 const STAGED_PUBLISH_THRESHOLD_UNITS = 400;
 const STAGED_PUBLISH_MAX_BATCH_BYTES = 60 * 1024;
@@ -384,6 +385,7 @@ interface LarkCommandResult {
 		};
 	};
 	error?: {
+		code?: number;
 		message?: string;
 		hint?: string;
 	};
@@ -584,6 +586,7 @@ const MESSAGES = {
 		noticeAutoSyncConfirmationTimedOut: "内容已提交，但远端状态确认超时：{path}\n请稍后检查飞书文档。",
 		errorNoDocumentToken: "lark-cli 没有返回文档 token 或 URL。",
 		errorInvalidDefaultTarget: "默认上传位置无效或当前飞书账号无权访问。\n请检查插件设置中的“默认上传位置”：{target}\n底层原因：{detail}",
+		errorConflictingFolderBindings: "目录“{path}”存在多个飞书绑定。请确认目标目录并清理冲突的绑定后重试。\n{targets}",
 		settingsTitle: "Feishu Docs Publisher",
 		settingsSectionGeneral: "常规",
 		settingsSectionCli: "CLI 与授权",
@@ -762,6 +765,7 @@ const MESSAGES = {
 		noticeAutoSyncConfirmationTimedOut: "Content was submitted, but remote confirmation timed out: {path}\nCheck the Lark document shortly.",
 		errorNoDocumentToken: "lark-cli did not return a document token or URL.",
 		errorInvalidDefaultTarget: "Default upload target is invalid or inaccessible.\nCheck the Default target setting: {target}\nCause: {detail}",
+		errorConflictingFolderBindings: "Folder \"{path}\" has multiple Lark bindings. Confirm the destination and resolve the conflicting bindings before retrying.\n{targets}",
 		settingsTitle: "Feishu Docs Publisher",
 		settingsSectionGeneral: "General",
 		settingsSectionCli: "CLI & authorization",
@@ -2503,6 +2507,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 			for (const prepared of preparedFiles) {
 				if (prepared.binding) this.assertRemoteBindingExclusive(prepared.file.path, prepared.binding);
 			}
+			this.resolveScopedFolderBindings(folderPath, folderRoot, rootParent);
 			const parentsByPath = await this.resolveFolderParents(rootParent, preparedFiles);
 			let removed = 0;
 			if (overwrite) {
@@ -2598,30 +2603,16 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		return created;
 	}
 
-	private async consolidateOverwriteFolderPages(folderPath: string, folderRoot: string, rootParent: RemoteParent): Promise<number> {
-		const root = this.normalizeLinkPath(folderRoot);
-		let removed = 0;
-		const bindings = Object.entries(this.settings.folderBindings).sort(([left], [right]) => {
-			return this.countPathSegments(this.getFolderBindingPath(left)) - this.countPathSegments(this.getFolderBindingPath(right));
-		});
-		for (const [key, binding] of bindings) {
-			const boundRoot = this.getFolderBindingRootParent(key), remotePath = this.getFolderBindingPath(key);
-			if (boundRoot.kind !== rootParent.kind || boundRoot.token !== rootParent.token || !remotePath || !this.isPathWithin(remotePath, root)) continue;
-			const kind = binding.containerKind || rootParent.kind;
-			if (kind !== "wiki" && kind !== "my_library") continue;
-			const suffix = remotePath.slice(root.length).replace(/^\/+/, "");
-			const localPath = [folderPath, suffix].filter(Boolean).join("/");
-			if (this.isFolderDisconnected(localPath) || this.isSyncIgnored(localPath, true)) continue;
-			this.assertRemoteBindingExclusive(localPath, binding);
-			const parentBinding = this.settings.folderBindings[this.getFolderBindingKey(rootParent, this.parentPath(remotePath))];
-			const parent = { kind, token: binding.containerToken ?? parentBinding?.token ?? rootParent.token };
-			removed += await this.cleanupRemoteDuplicates(localPath, remotePath.split("/").pop() || "Untitled", parent, binding);
-		}
-		return removed;
-	}
-
-	private async syncFolderPageLists(folderPath: string, folderRoot: string, rootParent: RemoteParent, overwrite = false): Promise<void> {
+	private resolveScopedFolderBindings(
+		folderPath: string,
+		folderRoot: string,
+		rootParent: RemoteParent
+	): Array<{ key: string; remotePath: string; localPath: string; binding: BoundLarkDocument }> {
 		const remoteRoot = this.normalizeLinkPath(folderRoot);
+		const grouped = new Map<string, {
+			localPath: string;
+			entries: Map<string, { key: string; binding: BoundLarkDocument }>;
+		}>();
 		for (const [key, binding] of Object.entries(this.settings.folderBindings)) {
 			const boundRoot = this.getFolderBindingRootParent(key);
 			const remotePath = this.getFolderBindingPath(key);
@@ -2630,6 +2621,51 @@ exec "${nodePath}" "${scriptPath}" "$@"
 			const suffix = remotePath.slice(remoteRoot.length).replace(/^\/+/, "");
 			const localPath = [folderPath, suffix].filter(Boolean).join("/");
 			if (this.isFolderDisconnected(localPath) || this.isSyncIgnored(localPath, true)) continue;
+			if (!binding.token) continue;
+			let group = grouped.get(remotePath);
+			if (!group) {
+				group = { localPath, entries: new Map() };
+				grouped.set(remotePath, group);
+			}
+			if (!group.entries.has(binding.token)) {
+				group.entries.set(binding.token, { key, binding });
+			}
+		}
+		const resolved: Array<{ key: string; remotePath: string; localPath: string; binding: BoundLarkDocument }> = [];
+		for (const [remotePath, group] of grouped.entries()) {
+			if (group.entries.size > 1) {
+				const targets = Array.from(group.entries.values(), ({ binding }) => binding.url || binding.token);
+				throw new LocalizedSyncError(this.t("errorConflictingFolderBindings", {
+					path: group.localPath || remotePath,
+					targets: targets.join("\n")
+				}));
+			}
+			const first = group.entries.values().next().value;
+			if (first) {
+				resolved.push({ key: first.key, remotePath, localPath: group.localPath, binding: first.binding });
+			}
+		}
+		return resolved;
+	}
+
+	private async consolidateOverwriteFolderPages(folderPath: string, folderRoot: string, rootParent: RemoteParent): Promise<number> {
+		let removed = 0;
+		const bindings = this.resolveScopedFolderBindings(folderPath, folderRoot, rootParent)
+			.sort((left, right) => this.countPathSegments(left.remotePath) - this.countPathSegments(right.remotePath));
+		for (const { remotePath, localPath, binding } of bindings) {
+			if (!remotePath) continue;
+			const kind = binding.containerKind || rootParent.kind;
+			if (kind !== "wiki" && kind !== "my_library") continue;
+			this.assertRemoteBindingExclusive(localPath, binding);
+			const parentBinding = this.findCachedFolderBinding(rootParent, this.parentPath(remotePath));
+			const parent = { kind, token: binding.containerToken ?? parentBinding?.token ?? rootParent.token };
+			removed += await this.cleanupRemoteDuplicates(localPath, remotePath.split("/").pop() || "Untitled", parent, binding);
+		}
+		return removed;
+	}
+
+	private async syncFolderPageLists(folderPath: string, folderRoot: string, rootParent: RemoteParent, overwrite = false): Promise<void> {
+		for (const { localPath, binding } of this.resolveScopedFolderBindings(folderPath, folderRoot, rootParent)) {
 			const kind = binding.containerKind || rootParent.kind;
 			if (kind !== "wiki" && kind !== "my_library" && !binding.url.includes("/wiki/")) continue;
 			await this.ensureFolderPageList(binding, localPath, overwrite);
@@ -4486,14 +4522,21 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		for (let index = 0; index < segments.length; index += 1) {
 			const partialPath = segments.slice(0, index + 1).join("/");
 			const bindingKey = this.getFolderBindingKey(rootParent, partialPath);
-			const existingBinding = this.settings.folderBindings[bindingKey];
+			const existingBinding = this.findCachedFolderBinding(rootParent, partialPath);
 
 			if (existingBinding?.token) {
-				parent = {
+				const cachedParent: RemoteParent = {
 					token: existingBinding.token,
 					kind: existingBinding.containerKind || parent.kind
 				};
-				continue;
+				if (await this.isCachedRemoteFolderAvailable(cachedParent)) {
+					parent = cachedParent;
+					continue;
+				}
+
+				// A deleted ancestor invalidates all cached descendants, across legacy and current key prefixes.
+				this.removeCachedFolderSubtree(rootParent, partialPath);
+				await this.saveSettingsWithoutClearingCommandCache();
 			}
 
 			const recoveredBinding = await this.findRemoteFolderBinding(parent, segments[index] || "Untitled", partialPath);
@@ -4529,6 +4572,63 @@ exec "${nodePath}" "${scriptPath}" "$@"
 			parent,
 			createdBinding
 		};
+	}
+
+	private async isCachedRemoteFolderAvailable(parent: RemoteParent): Promise<boolean> {
+		if (parent.kind !== "wiki" && parent.kind !== "my_library") {
+			return true;
+		}
+		try {
+			await this.runLarkCli(["wiki", "+node-get", "--as", "user", "--node-token", parent.token, "--json"]);
+			return true;
+		} catch (error) {
+			if (this.readLarkErrorCode(error) !== LARK_WIKI_NODE_DELETED_CODE) {
+				throw error;
+			}
+			return false;
+		}
+	}
+
+	private findCachedFolderBinding(rootParent: RemoteParent, folderPath: string): BoundLarkDocument | undefined {
+		const normalizedPath = this.normalizeLinkPath(folderPath);
+		const matches = new Map<string, BoundLarkDocument>();
+		for (const [key, binding] of Object.entries(this.settings.folderBindings)) {
+			const root = this.getFolderBindingRootParent(key);
+			if (root.kind === rootParent.kind && root.token === rootParent.token
+				&& this.getFolderBindingPath(key) === normalizedPath && binding.token) {
+				matches.set(binding.token, binding);
+			}
+		}
+		if (matches.size > 1) {
+			const targets = Array.from(matches.values(), (binding) => binding.url || binding.token);
+			throw new LocalizedSyncError(this.t("errorConflictingFolderBindings", {
+				path: folderPath,
+				targets: targets.join("\n")
+			}));
+		}
+		return matches.values().next().value;
+	}
+
+	private removeCachedFolderSubtree(rootParent: RemoteParent, folderPath: string): void {
+		const normalizedPath = this.normalizeLinkPath(folderPath);
+		const matchesSubtree = (key: string): boolean => {
+			const root = this.getFolderBindingRootParent(key);
+			const keyPath = this.getFolderBindingPath(key);
+			return root.kind === rootParent.kind && root.token === rootParent.token
+				&& (keyPath === normalizedPath || keyPath.startsWith(`${normalizedPath}/`));
+		};
+		for (const key of Object.keys(this.settings.folderBindings)) {
+			if (matchesSubtree(key)) {
+				delete this.settings.folderBindings[key];
+			}
+		}
+		if (this.settings.pendingFolderCreates) {
+			for (const key of Object.keys(this.settings.pendingFolderCreates)) {
+				if (matchesSubtree(key)) {
+					delete this.settings.pendingFolderCreates[key];
+				}
+			}
+		}
 	}
 
 	private async findRemoteFolderBinding(parent: RemoteParent, name: string, path: string): Promise<BoundLarkDocument | null> {
@@ -4764,7 +4864,9 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		try {
 			return await this.runLarkCliWithRetry(args, options);
 		} catch (error) {
-			throw new Error(this.formatCommandError(error));
+			throw Object.assign(new Error(this.formatCommandError(error)), {
+				larkCode: this.readLarkErrorCode(error)
+			});
 		} finally {
 			this.larkCliActiveRequestCount = Math.max(0, this.larkCliActiveRequestCount - 1);
 		}
@@ -4816,7 +4918,9 @@ exec "${nodePath}" "${scriptPath}" "$@"
 		const result = this.parseLarkCommandResult(stdout);
 
 		if (!result.ok) {
-			throw new Error(this.formatLarkError(result));
+			throw Object.assign(new Error(this.formatLarkError(result)), {
+				larkCode: result.error?.code
+			});
 		}
 
 		return result;
@@ -4926,6 +5030,24 @@ exec "${nodePath}" "${scriptPath}" "$@"
 			|| normalizedMessage.includes("frequency limit")
 			|| normalizedMessage.includes("rate limit")
 			|| normalizedMessage.includes("too many requests");
+	}
+
+	private readLarkErrorCode(error: unknown): number | undefined {
+		if (this.isRecord(error) && typeof error.larkCode === "number" && Number.isFinite(error.larkCode)) {
+			return error.larkCode;
+		}
+		const outputs = [
+			this.hasCommandStderr(error) ? this.commandOutputToString(error.stderr) : "",
+			this.hasCommandStdout(error) ? this.commandOutputToString(error.stdout) : ""
+		];
+		for (const output of outputs) {
+			const result = this.tryParseLarkCommandResult(output)
+				|| this.tryParseLarkCommandResult(this.extractEmbeddedJson(output) || "");
+			if (result?.ok === false && typeof result.error?.code === "number" && Number.isFinite(result.error.code)) {
+				return result.error.code;
+			}
+		}
+		return undefined;
 	}
 
 	private formatLarkError(result: LarkCommandResult): string {
@@ -5043,6 +5165,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 
 	private isLarkCommandError(value: unknown): value is LarkCommandResult["error"] {
 		return this.isRecord(value)
+			&& this.isOptionalNumber(value.code)
 			&& this.isOptionalString(value.message)
 			&& this.isOptionalString(value.hint);
 	}

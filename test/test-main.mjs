@@ -2283,3 +2283,190 @@ await readOnlyUnbind.unbindDeletedRemoteDocument(fakeNote,canonicalBinding);
 assert.equal(readOnlyUnbind.settings.documentBindings[fakeNote.path],undefined);
 assert.equal(readOnlyUnbind.settings.disconnectedBindings[fakeNote.path],true);
 console.log('Read-only unbinding preserves source notes and blocks stale bindings');
+
+function createFolderRecoveryPlugin() {
+	const plugin = createPlugin();
+	plugin.settings.targetTokenOrUrl = "https://example.feishu.cn/wiki/root";
+	plugin.settings.folderBindings = {};
+	plugin.settings.pendingFolderCreates = {};
+	const saves = [];
+	plugin.saveData = async () => {
+		saves.push(structuredClone({
+			folderBindings: plugin.settings.folderBindings,
+			pendingFolderCreates: plugin.settings.pendingFolderCreates
+		}));
+	};
+	return { plugin, saves };
+}
+
+const recoveryRoot = { token: "root", kind: "wiki" };
+const healthyFolder = createFolderRecoveryPlugin();
+const healthySuffix = "|wiki|root|Requirement";
+healthyFolder.plugin.settings.folderBindings = {
+	[`https://example.feishu.cn/wiki/root${healthySuffix}`]: { token: "healthy", containerKind: "wiki" },
+	[`https://example.feishu.cn/wiki/another-default${healthySuffix}`]: { token: "healthy", containerKind: "wiki" },
+	"https://example.feishu.cn/wiki/root|wiki|other-root|Requirement": { token: "unrelated", containerKind: "wiki" }
+};
+healthyFolder.plugin.settings.targetTokenOrUrl = "https://example.feishu.cn/wiki/changed-default";
+const healthyRequests = [];
+healthyFolder.plugin.runLarkCli = async (args) => {
+	healthyRequests.push(args);
+	return { ok: true, data: { node_token: "healthy" } };
+};
+assert.deepEqual(await healthyFolder.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement"), {
+	parent: { token: "healthy", kind: "wiki" }, createdBinding: false
+});
+assert.deepEqual(healthyRequests, [["wiki", "+node-get", "--as", "user", "--node-token", "healthy", "--json"]]);
+assert.equal(healthyFolder.saves.length, 0);
+
+healthyFolder.plugin.settings.folderBindings[`https://example.feishu.cn/wiki/changed-default${healthySuffix}`] = {
+	token: "duplicate",
+	containerKind: "wiki"
+};
+await assert.rejects(healthyFolder.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement"), /多个飞书绑定/);
+assert.equal(healthyRequests.length, 1);
+assert.equal(healthyFolder.saves.length, 0);
+
+const deletedFolder = createFolderRecoveryPlugin();
+const deletedKey = deletedFolder.plugin.getFolderBindingKey(recoveryRoot, "Requirement");
+const otherRootKey = deletedFolder.plugin.getFolderBindingKey({ token: "other-root", kind: "wiki" }, "Requirement");
+deletedFolder.plugin.settings.folderBindings = {
+	[deletedKey]: { token: "deleted", containerKind: "wiki" },
+	[`${deletedKey}/design`]: { token: "deleted-child", containerKind: "wiki" },
+	[`${deletedKey}/unused`]: { token: "deleted-unused", containerKind: "wiki" },
+	[`legacy-default|wiki|root|Requirement/unused`]: { token: "deleted-legacy-child", containerKind: "wiki" },
+	[`${deletedKey}-other`]: { token: "sibling", containerKind: "wiki" },
+	[otherRootKey]: { token: "other-root-folder", containerKind: "wiki" }
+};
+deletedFolder.plugin.settings.pendingFolderCreates = {
+	[`${deletedKey}/pending-child`]: "pending-child",
+	[`${deletedKey}-other/pending`]: "pending"
+};
+const deletedRequests = [];
+deletedFolder.plugin.runLarkCli = async (args) => {
+	deletedRequests.push(args);
+	if (args[1] === "+node-get") {
+		const token = args[args.indexOf("--node-token") + 1];
+		if (token === "deleted") {
+			throw Object.assign(new Error("localized deletion message"), { larkCode: 131012 });
+		}
+		return { ok: true, data: { node: { node_token: token, space_id: "space-1" } } };
+	}
+	if (args[1] === "+node-list") {
+		return { ok: true, data: { nodes: [], has_more: false } };
+	}
+	const name = args[args.indexOf("--title") + 1];
+	return { ok: true, data: { node_token: `new-${name}`, url: `https://example.feishu.cn/wiki/new-${name}` } };
+};
+assert.deepEqual(await deletedFolder.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement/design"), {
+	parent: { token: "new-design", kind: "wiki" }, createdBinding: true
+});
+assert.deepEqual(
+	deletedRequests.filter((args) => args[1] === "+node-create").map((args) => [args[args.indexOf("--title") + 1], args[args.indexOf("--parent-node-token") + 1]]),
+	[["Requirement", "root"], ["design", "new-Requirement"]]
+);
+assert.equal(deletedRequests.filter((args) => args[1] === "+node-get" && args.includes("deleted")).length, 1);
+assert.equal(deletedFolder.plugin.settings.folderBindings[deletedKey].token, "new-Requirement");
+assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}/design`].token, "new-design");
+assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}/unused`], undefined);
+assert.equal(deletedFolder.plugin.settings.folderBindings["legacy-default|wiki|root|Requirement/unused"], undefined);
+assert.equal(deletedFolder.plugin.settings.folderBindings[`${deletedKey}-other`].token, "sibling");
+assert.equal(deletedFolder.plugin.settings.folderBindings[otherRootKey].token, "other-root-folder");
+assert.equal(deletedFolder.plugin.settings.pendingFolderCreates[`${deletedKey}/pending-child`], undefined);
+assert.equal(deletedFolder.plugin.settings.pendingFolderCreates[`${deletedKey}-other/pending`], "pending");
+assert.equal(deletedFolder.saves[0].folderBindings[deletedKey], undefined);
+
+for (const failure of [
+	Object.assign(new Error("Permission denied"), { larkCode: 131006 }),
+	Object.assign(new Error("Not found"), { larkCode: 131005 }),
+	new Error("Connection timed out"),
+	new Error("node has been deleted: 131012")
+]) {
+	const blockedFolder = createFolderRecoveryPlugin();
+	const blockedKey = blockedFolder.plugin.getFolderBindingKey(recoveryRoot, "Requirement");
+	blockedFolder.plugin.settings.folderBindings[blockedKey] = { token: "existing", containerKind: "wiki" };
+	const before = structuredClone(blockedFolder.plugin.settings.folderBindings);
+	let requests = 0;
+	blockedFolder.plugin.runLarkCli = async () => { requests += 1; throw failure; };
+	await assert.rejects(blockedFolder.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement"), (error) => error === failure);
+	assert.equal(requests, 1);
+	assert.deepEqual(blockedFolder.plugin.settings.folderBindings, before);
+	assert.equal(blockedFolder.saves.length, 0);
+}
+
+const failedRebuild = createFolderRecoveryPlugin();
+const failedKey = failedRebuild.plugin.getFolderBindingKey(recoveryRoot, "Requirement");
+failedRebuild.plugin.settings.folderBindings[failedKey] = { token: "deleted", containerKind: "wiki" };
+failedRebuild.plugin.runLarkCli = async (args) => {
+	if (args[1] === "+node-get") {
+		const token = args[args.indexOf("--node-token") + 1];
+		if (token === "deleted") {
+			throw Object.assign(new Error("deleted"), { larkCode: 131012 });
+		}
+		return { ok: true, data: { node: { node_token: token, space_id: "space-1" } } };
+	}
+	if (args[1] === "+node-list") {
+		return { ok: true, data: { nodes: [], has_more: false } };
+	}
+	throw new Error("Cannot create folder");
+};
+await assert.rejects(failedRebuild.plugin.ensureRemoteFolderPath(recoveryRoot, "Requirement"), /Cannot create folder/);
+assert.equal(failedRebuild.saves[0].folderBindings[failedKey], undefined);
+
+const driveRecovery = createFolderRecoveryPlugin();
+const driveRecoveryRoot = { token: "drive-root", kind: "drive" };
+const driveRecoveryKey = driveRecovery.plugin.getFolderBindingKey(driveRecoveryRoot, "Requirement");
+driveRecovery.plugin.settings.folderBindings[driveRecoveryKey] = { token: "drive-folder", containerKind: "drive" };
+driveRecovery.plugin.runLarkCli = async () => { throw new Error("Drive must not use Wiki checks"); };
+assert.deepEqual(await driveRecovery.plugin.ensureRemoteFolderPath(driveRecoveryRoot, "Requirement"), {
+	parent: { token: "drive-folder", kind: "drive" }, createdBinding: false
+});
+assert.deepEqual(await driveRecovery.plugin.ensureRemoteFolderPath(recoveryRoot, ""), {
+	parent: recoveryRoot, createdBinding: false
+});
+
+const commandCodePlugin = createPlugin();
+for (const outputChannel of ["stdout", "stderr"]) {
+	commandCodePlugin.larkCliActiveRequestCount = 0;
+	commandCodePlugin.larkCliRequestQueue = Promise.resolve();
+	commandCodePlugin.waitForLarkCliStartInterval = async () => {};
+	const commandFailure = Object.assign(new Error("Command failed"), {
+		[outputChannel]: JSON.stringify({ ok: false, error: { code: 131012, message: "node has been deleted", hint: "Rediscover node" } })
+	});
+	commandCodePlugin.runLarkCliWithRetry = async () => { throw commandFailure; };
+	await assert.rejects(commandCodePlugin.runLarkCliQueued([], {}), (error) => {
+		assert.equal(error.larkCode, 131012);
+		assert.equal(error.message, "node has been deleted\nRediscover node");
+		return true;
+	});
+	assert.equal(commandCodePlugin.larkCliActiveRequestCount, 0);
+}
+console.log("Deleted Wiki folder recovery and binding conflict tests passed");
+
+const scopedConflictPlugin = createFolderRecoveryPlugin();
+scopedConflictPlugin.plugin.settings.folderBindings = {
+	"legacy-default|wiki|root|Folder/EmptySub": { token: "token-a", url: "https://example.feishu.cn/wiki/a", containerKind: "wiki" },
+	"new-default|wiki|root|Folder/EmptySub": { token: "token-b", url: "https://example.feishu.cn/wiki/b", containerKind: "wiki" }
+};
+const pageListCalls = [];
+scopedConflictPlugin.plugin.ensureFolderPageList = async (binding, localPath) => {
+	pageListCalls.push({ token: binding.token, localPath });
+};
+await assert.rejects(
+	scopedConflictPlugin.plugin.syncFolderPageLists("Folder", "Folder", recoveryRoot, true),
+	/多个飞书绑定/
+);
+assert.equal(pageListCalls.length, 0);
+
+const scopedDedupPlugin = createFolderRecoveryPlugin();
+scopedDedupPlugin.plugin.settings.folderBindings = {
+	"legacy-default|wiki|root|Folder/EmptySub": { token: "same-token", url: "https://example.feishu.cn/wiki/same", containerKind: "wiki" },
+	"new-default|wiki|root|Folder/EmptySub": { token: "same-token", url: "https://example.feishu.cn/wiki/same", containerKind: "wiki" }
+};
+const dedupCalls = [];
+scopedDedupPlugin.plugin.ensureFolderPageList = async (binding, localPath) => {
+	dedupCalls.push({ token: binding.token, localPath });
+};
+await scopedDedupPlugin.plugin.syncFolderPageLists("Folder", "Folder", recoveryRoot, true);
+assert.deepEqual(dedupCalls, [{ token: "same-token", localPath: "Folder/EmptySub" }]);
+console.log("Scoped folder binding conflict and dedup tests passed");

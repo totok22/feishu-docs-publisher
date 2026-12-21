@@ -231,10 +231,140 @@ const MIN_REPLACE_RUN_LENGTH_TO_COMPACT = 3;
 const DOCUMENT_END_BLOCK_ID = "-1";
 
 export function prepareNoteContentForLark(file: NoteFile, content: string, titleSource: TitleSource, warn?: ExportWarning, preserveCallouts = false): string {
-	const normalizedContent = separateHeadingImages(stripImageGalleryMarker(content));
+	const normalizedContent = normalizeMarkdownTableHtmlLists(
+		separateHeadingImages(stripImageGalleryMarker(content))
+	);
 	const title = extractTitle(file, normalizedContent, titleSource);
 	const prepared = prependMarkdownTitle(normalizedContent, title);
 	return preserveCallouts ? prepared : normalizeObsidianCallouts(prepared, warn);
+}
+
+function normalizeMarkdownTableHtmlLists(content: string): string {
+	const lines = content.split("\n");
+	let fence = "";
+	let inTable = false;
+	return lines.map((line, index) => {
+		const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
+		const fenceMarker = fenceMatch?.[1] || "";
+		if (fence) {
+			if (fenceMatch && fenceMarker[0] === fence[0]
+				&& fenceMarker.length >= fence.length
+				&& line.slice(fenceMatch[0].length).trim() === "") {
+				fence = "";
+			}
+			return line;
+		}
+		if (fenceMatch) {
+			fence = fenceMarker;
+			inTable = false;
+			return line;
+		}
+		inTable = (inTable && isMarkdownTableBlockLine(line)) || isMarkdownTableStart(lines, index);
+		if (!inTable || /^\s{4}|^\t/.test(line)) {
+			return line;
+		}
+
+		// lark-cli drops block HTML inside table cells; keep inline code literal.
+		return replaceTableHtmlLists(line);
+	}).join("\n");
+}
+
+function replaceTableHtmlLists(line: string): string {
+	let output = "";
+	let index = 0;
+	while (index < line.length) {
+		const ch = line[index];
+		if (ch === "`") {
+			let fenceEnd = index;
+			while (fenceEnd < line.length && line[fenceEnd] === "`") {
+				fenceEnd += 1;
+			}
+			const fence = line.slice(index, fenceEnd);
+			let searchFrom = fenceEnd;
+			let closeIndex = -1;
+			while (searchFrom < line.length) {
+				const candidate = line.indexOf(fence, searchFrom);
+				if (candidate === -1) break;
+				const before = line[candidate - 1];
+				const after = line[candidate + fence.length];
+				if (before !== "`" && after !== "`") {
+					closeIndex = candidate;
+					break;
+				}
+				searchFrom = candidate + 1;
+			}
+			if (closeIndex !== -1) {
+				output += line.slice(index, closeIndex + fence.length);
+				index = closeIndex + fence.length;
+			} else {
+				output += fence;
+				index = fenceEnd;
+			}
+			continue;
+		}
+
+		if (ch === "<" && line[index - 1] !== "\\" && line.slice(index, index + 4).toLowerCase() === "<ul>") {
+			const lower = line.toLowerCase();
+			const closeIndex = findMatchingUlEnd(lower, index + 4);
+			if (closeIndex === -1) {
+				output += line.slice(index, index + 4);
+				index += 4;
+				continue;
+			}
+			const items = parseFlatHtmlListItems(line.slice(index + 4, closeIndex));
+			if (items) {
+				output += items.map((item) => `• ${item}`).join("<br>");
+			} else {
+				output += line.slice(index, closeIndex + 5);
+			}
+			index = closeIndex + 5;
+			continue;
+		}
+
+		output += ch;
+		index += 1;
+	}
+	return output;
+}
+
+function findMatchingUlEnd(lower: string, start: number): number {
+	let depth = 1;
+	let pos = start;
+	while (pos < lower.length) {
+		const nextOpen = lower.indexOf("<ul>", pos);
+		const nextClose = lower.indexOf("</ul>", pos);
+		if (nextClose === -1) return -1;
+		if (nextOpen !== -1 && nextOpen < nextClose) {
+			depth += 1;
+			pos = nextOpen + 4;
+			continue;
+		}
+		depth -= 1;
+		if (depth === 0) return nextClose;
+		pos = nextClose + 5;
+	}
+	return -1;
+}
+
+function parseFlatHtmlListItems(inner: string): string[] | null {
+	const lower = inner.toLowerCase();
+	const items: string[] = [];
+	let pos = 0;
+	while (pos < inner.length) {
+		while (pos < inner.length && /\s/.test(inner[pos] || "")) {
+			pos += 1;
+		}
+		if (pos >= inner.length) break;
+		if (!lower.startsWith("<li>", pos)) return null;
+		const bodyStart = pos + 4;
+		const bodyEnd = lower.indexOf("</li>", bodyStart);
+		if (bodyEnd === -1) return null;
+		const body = inner.slice(bodyStart, bodyEnd);
+		if (/<\/?(?:ul|ol|li)\b/i.test(body)) return null;
+		items.push(body.trim());
+		pos = bodyEnd + 5;
+	}
+	return items.length > 0 ? items : null;
 }
 
 function separateHeadingImages(content: string): string {

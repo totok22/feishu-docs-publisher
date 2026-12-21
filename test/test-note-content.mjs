@@ -52,4 +52,49 @@ for (const fence of ["```html", "~~~html"]) {
 const inlineImageExample = `# Use \`${logo}\` in HTML`;
 assert.equal(prepareNoteContentForLark(file, inlineImageExample, 'file-name'), `# File Name Title\n\n${inlineImageExample}`, 'inline code must remain literal');
 
+const htmlListTable = [
+	"| 方案 | 做法 | 优点 |",
+	"| --- | --- | --- |",
+	"| **推荐** | <ul><li>查询 **模式**</li><li>[调用](https://example.com) 与 `OPT`</li></ul> | <ul><li>保留<br>换行</li></ul> |"
+].join("\n");
+const compatibleTable = [
+	"| 方案 | 做法 | 优点 |",
+	"| --- | --- | --- |",
+	"| **推荐** | • 查询 **模式**<br>• [调用](https://example.com) 与 `OPT` | • 保留<br>换行 |"
+].join("\n");
+assert.equal(
+	prepareNoteContentForLark(file, htmlListTable, "file-name"),
+	`# File Name Title\n\n${compatibleTable}`
+);
+assert.equal(
+	prepareNoteContentForLark(file, compatibleTable, "file-name"),
+	`# File Name Title\n\n${compatibleTable}`
+);
+assert.equal(
+	prepareNoteContentForLark(file, htmlListTable.replace(/\n/g, "\r\n") + "\r\n", "file-name"),
+	`# File Name Title\n\n${compatibleTable}\n`
+);
+
+const unchangedTableListContent = [
+	"",
+	"<ul><li>表格外列表</li></ul>",
+	"| 普通 | 表格 |\n| --- | --- |\n| A | B<br>C |",
+	"| 代码 |\n| --- |\n| `<ul><li>字面量</li></ul>` |",
+	"| 代码 |\n| --- |\n| ``<ul><li>`字面量`</li></ul>`` |",
+	"| 嵌套 |\n| --- |\n| <ul><li>父<ul><li>子</li></ul></li></ul> |",
+	"| 不完整 |\n| --- |\n| <ul><li>未闭合 |",
+	"| 转义 |\n| --- |\n| \\<ul><li>字面量</li></ul> |",
+	"    | 缩进代码 |\n    | --- |\n    | <ul><li>字面量</li></ul> |",
+	...["```", "~~~", "````"].map((fence) => `${fence}md\n${htmlListTable}\n${fence}`)
+];
+for (const content of unchangedTableListContent) {
+	assert.equal(prepareNoteContentForLark(file, content, "file-name"), `# File Name Title\n\n${content}`);
+}
+
+const longUnclosedTableList = `| 长列表 |\n| --- |\n| <ul>${"<li>item</li>".repeat(2000)} |`;
+assert.equal(
+	prepareNoteContentForLark(file, longUnclosedTableList, "file-name"),
+	`# File Name Title\n\n${longUnclosedTableList}`
+);
+
 console.log("note content tests passed");
