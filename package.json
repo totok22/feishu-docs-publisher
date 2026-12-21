@@ -21,6 +21,7 @@
 	"author": "totok22",
 	"license": "MIT",
 	"devDependencies": {
+		"@types/js-yaml": "^4.0.9",
 		"@types/markdown-it": "^14.2.0",
 		"@types/node": "^20.19.0",
 		"esbuild": "^0.25.5",
@@ -30,6 +31,7 @@
 	},
 	"dependencies": {
 		"@xmldom/xmldom": "^0.9.12",
+		"js-yaml": "^4.3.3",
 		"markdown-it": "^15.0.3"
 	}
 }

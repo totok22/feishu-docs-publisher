@@ -175,6 +175,7 @@ const DEFAULT_SETTINGS: LarkCliSyncSettings = {
 	titleSource: "file-name",
 	openAfterSync: true,
 	updateFrontmatter: false,
+	skipNoteProperties: false,
 	nativeCalloutExport: false,
 	researchLabelColors: false,
 	autoSyncMode: "save",
@@ -259,6 +260,7 @@ interface LarkCliSyncSettings {
 	titleSource: TitleSource;
 	openAfterSync: boolean;
 	updateFrontmatter: boolean;
+	skipNoteProperties: boolean;
 	autoSyncMode: AutoSyncMode;
 	autoSyncDelaySeconds: number;
 	syncStrategy: SyncStrategy;
@@ -672,6 +674,8 @@ const MESSAGES = {
 		settingNativeCalloutDesc: "将 Callout 转为飞书可折叠块。已有文档首次转换会重建正文，块评论和定位链接可能失效。关闭后，已转换文档仍按原生结构同步；安全增量模式不自动转换已有文档。",
 		settingResearchColorsName: "科研标签配色",
 		settingResearchColorsDesc: "在原生导出中，将冒号前的加粗标签设为红字、黄色背景。",
+		settingSkipNotePropertiesName: "只同步正文，跳过笔记属性",
+		settingSkipNotePropertiesDesc: "开启后，笔记开头的属性（frontmatter）不写入飞书文档；已发布文档开头的属性引用块会在下次同步时删除。关闭时按原方式把属性写成文档开头的引用块。",
 		settingWriteBindingName: "写入 frontmatter 绑定信息",
 		settingWriteBindingDesc: "发布后额外写入笔记 frontmatter；关闭后，绑定仍保存在插件数据中。",
 		settingOpenAfterSyncName: "同步后打开文档",
@@ -848,6 +852,8 @@ const MESSAGES = {
 		settingNativeCalloutDesc: "Export Callouts as native foldable blocks. First conversion rebuilds existing content and may invalidate block comments and links. Converted documents keep native sync when disabled. Precise mode blocks conversion of existing documents.",
 		settingResearchColorsName: "Research label colors",
 		settingResearchColorsDesc: "In native exports, color bold labels before a colon red on yellow.",
+		settingSkipNotePropertiesName: "Sync body only, skip note properties",
+		settingSkipNotePropertiesDesc: "When on, note properties (frontmatter) are not written to the document, and the property quote at the top of published documents is removed on the next sync. When off, properties are exported as a quote at the top of the document.",
 		settingWriteBindingName: "Write binding to frontmatter",
 		settingWriteBindingDesc: "Additionally store the URL in note frontmatter. Bindings remain in plugin data when disabled.",
 		settingOpenAfterSyncName: "Open after sync",
@@ -1505,7 +1511,7 @@ export default class LarkCliSyncPlugin extends Plugin {
 				const prepared = await Promise.all(siblings.map(async (candidate): Promise<FolderPreparedFile> => ({
 					file: candidate, binding: this.getBinding(candidate), remoteParentPath: publishedFolder.remoteParentPath,
 					preparedContent: candidate.path === file.path ? preparedContent : {
-						content: prepareNoteContentForLark(candidate, removeLarkBinding(await this.app.vault.read(candidate)), this.settings.titleSource), images: []
+						content: prepareNoteContentForLark(candidate, removeLarkBinding(await this.app.vault.read(candidate), this.settings.skipNoteProperties), this.settings.titleSource), images: []
 					}
 				})));
 				await this.recoverPreparedBindings(prepared, new Map([[publishedFolder.remoteParentPath, publishedFolder.parent]]), true, file.path);
@@ -2923,7 +2929,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 	private async readNoteForLark(file: TFile): Promise<PreparedNoteContent> {
 		const rawContent = await this.app.vault.read(file);
 		const normalizedContent = removeBindingOnlyFrontmatterBeforeNextFrontmatter(rawContent);
-		const contentWithoutBinding = removeLarkBinding(normalizedContent);
+		const contentWithoutBinding = removeLarkBinding(normalizedContent, this.settings.skipNoteProperties);
 		const warnings: string[] = [];
 		const binding = this.getBinding(file);
 		const preserveCallouts =
@@ -6163,7 +6169,7 @@ exec "${nodePath}" "${scriptPath}" "$@"
 			parents.set(key, parent);
 			const raw = await this.app.vault.read(file);
 			files.push({ file, binding: null, remoteParentPath: key, preparedContent: {
-				content: prepareNoteContentForLark(file, removeLarkBinding(removeBindingOnlyFrontmatterBeforeNextFrontmatter(raw)), this.settings.titleSource), images: []
+				content: prepareNoteContentForLark(file, removeLarkBinding(removeBindingOnlyFrontmatterBeforeNextFrontmatter(raw), this.settings.skipNoteProperties), this.settings.titleSource), images: []
 			} });
 		}
 		const { recovered, conflicts } = await this.recoverPreparedBindings(files, parents, false);
@@ -6271,6 +6277,11 @@ class LarkCliSyncSettingTab extends PluginSettingTab {
 						name: t("settingResearchColorsName"),
 						desc: t("settingResearchColorsDesc"),
 						control: { type: "toggle", key: "researchLabelColors", defaultValue: DEFAULT_SETTINGS.researchLabelColors }
+					},
+					{
+						name: t("settingSkipNotePropertiesName"),
+						desc: t("settingSkipNotePropertiesDesc"),
+						control: { type: "toggle", key: "skipNoteProperties", defaultValue: DEFAULT_SETTINGS.skipNoteProperties }
 					},
 					{
 						name: t("settingWriteBindingName"),
@@ -6420,6 +6431,9 @@ class LarkCliSyncSettingTab extends PluginSettingTab {
 				break;
 			case "updateFrontmatter":
 				settings.updateFrontmatter = value === true;
+				break;
+			case "skipNoteProperties":
+				settings.skipNoteProperties = value === true;
 				break;
 			case "openAfterSync":
 				settings.openAfterSync = value === true;

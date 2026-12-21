@@ -555,3 +555,17 @@ async function legacyPendingFixture(seedRoots = []) {
 	assert.equal(srv.calls.filter((c) => c.method === "DELETE").length, 0);
 }
 console.log("Native table merge_info stripping and legacy pending recovery tests passed");
+// Native documents published by older versions start with a property quote; incremental sync deletes only it.
+{
+	const legacy = server();
+	let legacyState = await syncNativeDocument("doc", "> tags: sync\n\nBody\n\n> [!note]- Title\n> Inside", legacy.host);
+	const kept = legacyState.units.slice(1).map((unit) => unit.id);
+	legacy.calls.length = 0;
+	legacyState = await syncNativeDocument("doc", "Body\n\n> [!note]- Title\n> Inside", legacy.host, legacyState);
+	assert.deepEqual(legacyState.units.map((unit) => unit.id), kept, "unchanged body blocks keep their IDs");
+	assert.equal(legacy.calls.filter((call) => call.path.endsWith("/descendant")).length, 0);
+	assert.equal(legacy.calls.filter((call) => call.method === "DELETE").length, 1);
+	assert.deepEqual(legacy.blocks.get("doc").children, kept);
+	assert.equal(legacyState.pending, undefined);
+}
+console.log("Native legacy property quote removal tests passed");

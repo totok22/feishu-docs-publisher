@@ -1,3 +1,4 @@
+import { FAILSAFE_SCHEMA, load } from "js-yaml";
 import { normalizeObsidianCallouts, ExportWarning } from "./obsidian-export";
 import { isLocalImagePlaceholder, isLocalVideoPlaceholder } from "./local-image";
 import { stripImageGalleryMarker } from "./image-gallery";
@@ -414,7 +415,44 @@ export function touchDocumentSyncState(state: DocumentSyncState): DocumentSyncSt
 	};
 }
 
-export function removeLarkBinding(content: string): string {
+/**
+ * Leading note properties as Obsidian reads them: `---` alone on the first line through the next
+ * line that is `---` alone. Later `---` rules, YAML inside code blocks and quotes are body content.
+ */
+const LEADING_FRONTMATTER_PATTERN = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Prepare note content for export. Binding keys never reach Feishu. By default the remaining note
+ * properties become a quote at the top of the document; with `skipNoteProperties` the whole leading
+ * frontmatter is dropped and only the body is exported. Content without frontmatter is unchanged.
+ */
+export function removeLarkBinding(content: string, skipNoteProperties = false): string {
+	if (!skipNoteProperties) return quoteNotePropertiesForExport(content);
+	const frontmatter = LEADING_FRONTMATTER_PATTERN.exec(content);
+	if (!frontmatter) return content;
+	const properties = frontmatter[1] ?? "";
+	// A pair of Markdown rules can surround prose, code or headings. Only
+	// discard an empty header or a valid mapping.
+	if (properties.trim()) {
+		let parsed: unknown;
+		try {
+			parsed = load(properties, { schema: FAILSAFE_SCHEMA });
+		} catch {
+			// Malformed YAML may actually be Markdown between two rules.
+		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			// Keep ambiguous text verbatim, except for local binding fields.
+			const filtered = properties.replace(/^.*(?:\r?\n|$)/gm, line => {
+				const key = matchYamlObjectKey(line);
+				return key?.indent === 0 && FRONTMATTER_BINDING_KEYS.includes(key.name) ? "" : line;
+			});
+			return content.replace(properties, () => filtered);
+		}
+	}
+	return content.slice(frontmatter[0].length).replace(/^(?:[ \t]*\r?\n)+/, "");
+}
+
+function quoteNotePropertiesForExport(content: string): string {
 	if (!content.startsWith("---")) {
 		return content;
 	}
